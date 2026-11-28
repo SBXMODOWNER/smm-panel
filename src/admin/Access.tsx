@@ -1,6 +1,4 @@
-// Admin > Settings: replace the NotPanel API key, and manage who is an admin. English only.
 import { useState } from "preact/hooks";
-import { looksLikeNotPanelKey } from "../../shared/brand";
 import { api, ApiError } from "../api";
 import { Icon } from "../icons";
 import { meStore } from "../store";
@@ -16,29 +14,31 @@ export interface Owners {
 function keyProblem(e: unknown): string | null {
   if (!(e instanceof ApiError)) return null;
   const d = typeof e.details?.message === "string" ? e.details.message : "";
-  if (e.code === "NOT_NOTPANEL_KEY") return `This isn't a NotPanel API key.${d ? ` ${d}` : ""}`;
-  if (e.code === "NOTPANEL_REJECTED") return d || "NotPanel didn't accept this key. Check that you copied all of it and that it is active.";
+  if (e.code === "NOT_SMM_API") return `This doesn't look like a standard SMM API.${d ? ` ${d}` : ""}`;
+  if (e.code === "API_REJECTED") return d || "The API didn't accept this key. Check that you copied it correctly.";
   return null;
 }
 
-export function NotPanelKeySection({ hint, source, onSaved }: { hint: string | null; source: "env" | "saved" | undefined; onSaved: (hint: string | null) => void }) {
+export function SmmApiSection({ apiUrl, apiKeyHint, source, onSaved }: { apiUrl: string; apiKeyHint: string | null; source: "env" | "saved" | undefined; onSaved: (url: string, hint: string | null) => void }) {
+  const [url, setUrl] = useState(apiUrl || "");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const key = value.trim();
 
   const save = async () => {
-    if (busy || !key) return;
-    if (!looksLikeNotPanelKey(key)) return void setErr("This isn't a NotPanel API key. It starts with np_live_.");
-    // Orders are tracked by their NotPanel ID under the key that placed them
-    if (hint && !(await confirmDialog("Only use a key from the same NotPanel account. A key from a different account can't track orders that were placed with the current key. Save the new key?", "Save key", "Cancel"))) return;
+    if (busy || !key || !url.trim()) return;
+    
+    if (apiKeyHint && !(await confirmDialog("Only use an API key from the same SMM panel account. A key from a different account can't track orders that were placed with the current key. Save the new connection?", "Save connection", "Cancel"))) return;
+    
     setBusy(true);
     setErr(null);
     try {
+      await api("/admin/settings", { method: "PUT", body: { smm_api_url: url.trim() } });
       const r = await api<{ ok: boolean; key_hint?: string }>("/admin/notpanel-key", { method: "PUT", body: { key } });
       setValue("");
-      onSaved(r.key_hint ?? null);
-      toast("NotPanel key saved", "ok");
+      onSaved(url.trim(), r.key_hint ?? null);
+      toast("API URL and Key saved", "ok");
     } catch (e) {
       const p = keyProblem(e);
       if (p) setErr(p);
@@ -49,30 +49,45 @@ export function NotPanelKeySection({ hint, source, onSaved }: { hint: string | n
 
   return (
     <Section
-      header="NotPanel API key"
-      footer="The key is checked with NotPanel before it is saved. A key saved here is used instead of the one set on your host. Use a key from the same NotPanel account: orders placed with an old key from a different account can no longer be tracked. Only the last characters of the key are ever shown."
+      header="SMM API Connection"
+      footer="The URL and Key are checked before being saved. Orders placed with an old key from a different account can no longer be tracked. Only the last characters of the key are shown."
     >
       <dl class="card">
-        <Kv label="Current key">
-          <span class="mono">{hint ?? "missing"}</span>
+        <Kv label="Current URL">
+          <span class="mono">{apiUrl || "Not set"}</span>
+        </Kv>
+        <Kv label="Current Key">
+          <span class="mono">{apiKeyHint ?? "missing"}</span>
         </Kv>
         {source ? <Kv label="Stored">{source === "saved" ? "Saved in the app" : "Set on the host"}</Kv> : null}
       </dl>
       <Field
-        id="np-key"
-        label="Replace key"
+        id="smm-url"
+        label="API URL"
+        type="url"
+        lead="link"
+        dir="ltr"
+        value={url}
+        onInput={(v) => (setUrl(v), setErr(null))}
+        placeholder="https://panel.com/api/v2"
+        error={err && !url ? "API URL is required" : null}
+        enterKeyHint="next"
+      />
+      <Field
+        id="smm-key"
+        label="Replace Key"
         type="password"
         lead="plug"
         dir="ltr"
         value={value}
         onInput={(v) => (setValue(v), setErr(null))}
-        placeholder="np_live_..."
+        placeholder="Your API Key"
         error={err}
         enterKeyHint="go"
       />
-      <button type="button" class="btn sm soft inline" disabled={busy || !key} aria-busy={busy ? "true" : undefined} onClick={save}>
+      <button type="button" class="btn sm soft inline" disabled={busy || !key || !url.trim()} aria-busy={busy ? "true" : undefined} onClick={save}>
         {busy ? <span class="spin" aria-hidden="true" /> : null}
-        Check and save key
+        Check and save connection
       </button>
     </Section>
   );
