@@ -32,7 +32,7 @@ You can deploy this project completely for free using Cloudflare.
 
 - **bKash/Nagad (Manual):** Users submit TrxID -> Admins can approve or reject from the Admin Panel.
 - **Auto Payment:** Custom endpoints (`/wallet/auto` and `/wallet/auto/verify`) handle instant top-ups.
-- **Stars:** Processed automatically via Telegram's built-in digital goods payment system.
+- **Stars:** Processed automatically via Telegram's built-in digital goods payment system...
 
 ## 📄 License
 
