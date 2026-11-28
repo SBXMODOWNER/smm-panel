@@ -167,7 +167,7 @@ export async function refundPayment(env: Env, paymentId: number): Promise<{ ok: 
   }
 }
 
-export async function createManualDeposit(env: Env, userId: number, method: string, amountBdt: number, amountUsd: number, trxId: string) {
+export async function submitManualDeposit(env: Env, userId: number, method: string, amountBdt: number, amountUsd: number, trxId: string) {
   const now = Math.floor(Date.now() / 1000);
   try {
     await env.DB.prepare(
@@ -175,12 +175,14 @@ export async function createManualDeposit(env: Env, userId: number, method: stri
     ).bind(userId, method, amountBdt, amountUsd, trxId, now).run();
     return { ok: true };
   } catch (e: any) {
-    if (e.message.includes("UNIQUE") || e.message.includes("constraint")) {
+    if (e.message?.includes("UNIQUE") || e.message?.includes("constraint")) {
       return { ok: false, error: "DUPLICATE_TRX" };
     }
     throw e;
   }
 }
+
+export const createManualDeposit = submitManualDeposit;
 
 export async function approveManualDeposit(env: Env, depositId: number): Promise<boolean> {
   const d = await env.DB.prepare("SELECT * FROM manual_deposits WHERE id = ?1 AND status = 'pending'").bind(depositId).first<ManualDeposit>();
@@ -198,4 +200,35 @@ export async function rejectManualDeposit(env: Env, depositId: number): Promise<
   const now = Math.floor(Date.now() / 1000);
   const r = await env.DB.prepare("UPDATE manual_deposits SET status = 'rejected', updated_at = ?2 WHERE id = ?1 AND status = 'pending'").bind(depositId, now).run();
   return (r.meta?.changes ?? 0) > 0;
+}
+
+export async function createAutoPayment(env: Env, userId: number, amountBdt: number, amountUsd: number, callbackUrl: string) {
+  try {
+    const res = await fetch(AUTO_PAY_CREATE_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ userId, amountBdt, amountUsd, callbackUrl }),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    if (data.url || data.payment_url) {
+      return { ok: true, url: data.url || data.payment_url };
+    }
+    return { ok: false, error: data.message || "GATEWAY_ERROR" };
+  } catch (e: any) {
+    return { ok: false, error: e.message || "NETWORK_ERROR" };
+  }
+}
+
+export async function verifyAutoPayment(env: Env, paymentId: number, trxId: string) {
+  try {
+    const res = await fetch(AUTO_PAY_VERIFY_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ paymentId, trxId }),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    return { ok: !!data.ok || data.status === "COMPLETED" };
+  } catch (e: any) {
+    return { ok: false, error: e.message || "NETWORK_ERROR" };
+  }
 }
