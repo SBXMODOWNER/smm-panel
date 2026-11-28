@@ -22,9 +22,9 @@ import { OrderDetail } from "./screens/OrderDetail";
 import { Wallet } from "./screens/Wallet";
 import { TopUp } from "./screens/TopUp";
 import { Profile } from "./screens/Profile";
+import { ManualDeposit } from "./screens/ManualDeposit";
 import { LazyAdminRoutes, LazyPublicPages } from "./lazy";
 
-/** Deep links: t.me/<bot>?startapp=order_12 / s_2828 / wallet */
 function routeFromStartParam(p: string | null): string | null {
   if (!p) return null;
   let m = /^order_(\d+)$/.exec(p);
@@ -35,7 +35,6 @@ function routeFromStartParam(p: string | null): string | null {
   return null;
 }
 
-/** Called once before the first render: a deep link replaces the start route (no history entry, no animation). */
 export function applyStartRoute() {
   const deep = routeFromStartParam(startParam);
   if (deep && (location.hash === "" || location.hash === "#/")) history.replaceState(history.state, "", "#" + deep);
@@ -43,7 +42,6 @@ export function applyStartRoute() {
 
 const TAB_PATHS = new Set(["/", "/orders", "/wallet", "/profile"]);
 
-/** Shown until /me answers: shaped like Home (hero card, search, platform grid). */
 function AppSkeleton() {
   return (
     <Screen bottom="none">
@@ -61,7 +59,6 @@ export function App() {
   const me = meStore.use();
   const route = useRoute();
   const [error, setError] = useState<unknown>(null);
-  // A plain browser (not Telegram, not the local dev user): the setup wizard, or "Open the bot in Telegram"
   const [outside, setOutside] = useState(false);
 
   const load = () => {
@@ -75,16 +72,13 @@ export function App() {
   };
   useEffect(load, []);
 
-  // Each route change remounts the screen (keyed), so it plays the enter animation picked by the router (html[data-nav]).
   let key: string;
   let screen: JSX.Element;
   let tabs = false;
   if (import.meta.env.DEV && route.path === "/__art") {
-    // Dev-only art gallery (spec §8.3); not linked anywhere.
     key = "__art";
     screen = <ArtGallery />;
   } else if (outside || (import.meta.env.DEV && route.path === "/__public")) {
-    // (Dev only: #/__public previews the setup wizard / "open in Telegram" page while signed in as the dev user.)
     key = "public";
     screen = <LazyPublicPages />;
   } else if (error) {
@@ -101,7 +95,6 @@ export function App() {
     key = "lang";
     screen = <LanguagePick />;
   } else if (!me.termsAccepted) {
-    // First run: language → welcome → join the update channel → home
     key = "welcome";
     screen = <Welcome />;
   } else if (me.channelRequired) {
@@ -120,6 +113,7 @@ export function App() {
     else if (a === "order" && b) screen = <OrderDetail orderId={Number(b)} />;
     else if (route.path === "/wallet") screen = <Wallet />;
     else if (route.path === "/topup") screen = <TopUp />;
+    else if (route.path === "/manual-deposit") screen = <ManualDeposit />;
     else if (route.path === "/profile") screen = <Profile />;
     else if (route.path === "/invite") screen = <Invite />;
     else if (a === "admin" && me.isAdmin) screen = <LazyAdminRoutes parts={route.parts.slice(1)} query={route.query} />;
