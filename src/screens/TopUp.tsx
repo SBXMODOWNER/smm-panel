@@ -11,18 +11,14 @@ import { Confetti, reducedMotion, useCountUp } from "../motion";
 import { back, navigate, useRoute } from "../router";
 import { meStore } from "../store";
 import { haptic, openInvoice } from "../tg";
-import { BackNav, BottomButtons, LargeTitle, Num, Presets, Screen, Section, errText, toast } from "../ui";
+import { BackNav, BottomButtons, LargeTitle, Num, Presets, Screen, Section, PayOption, errText, toast } from "../ui";
 
 const PRESETS = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
-/** The "Custom" chip: clears the field for any amount within the limits */
 const CUSTOM = -1;
-/** Pre-selected amount when the route has no `?amount=`. */
 const DEFAULT_STARS = 250;
 
-/** Entrance delay for `.rise` (spec §7.8 timeline). */
 const at = (ms: number) => `--d:${ms}ms`;
 
-/** t() with nodes (e.g. <Num>) dropped into the sentence, so each language keeps its own word order. */
 function tn(key: Key, vars: Record<string, ComponentChildren>): ComponentChildren {
   const marks: Record<string, string> = {};
   for (const k in vars) marks[k] = `\u0001${k}\u0001`;
@@ -31,20 +27,17 @@ function tn(key: Key, vars: Record<string, ComponentChildren>): ComponentChildre
     .map((part, i) => (i % 2 ? <Fragment key={i}>{vars[part]}</Fragment> : part));
 }
 
-/** `?amount=` prefill in whole Stars (OrderForm "Add {amount}"), else a default, kept within the top-up limits. */
 function prefill(v: string | null, min: number, max: number): string {
   const n = v && /^\d{1,7}$/.test(v) ? Number(v) : DEFAULT_STARS;
   return String(Math.min(Math.max(n, min), max > 0 ? max : n));
 }
 
-/** `?ret=` in-app route to go back to after paying; anything that isn't an app path is ignored. */
 function safeRet(v: string | null): string | null {
   return v && v.startsWith("/") && !v.startsWith("//") ? v : null;
 }
 
 type Done = { added: number; oldBalance: number; paymentId: number; confirmed: boolean };
 
-/** Add funds with Telegram Stars. After paying, the same route shows the success view. */
 export function TopUp() {
   const { query } = useRoute();
   const ret = safeRet(query.get("ret"));
@@ -60,8 +53,8 @@ export function TopUp() {
 function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone: (d: Done) => void; backTo: string }) {
   const me = meStore.use()!;
   const [text, setText] = useState(() => prefill(initial, me.minTopup, me.maxTopup));
+  const [method, setMethod] = useState<"stars" | "auto" | "manual">("stars");
   const [busy, setBusy] = useState(false);
-  /** The amount error shows after blur or a Pay tap, never while typing. */
   const [showErr, setShowErr] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
@@ -70,6 +63,9 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
   const err = showErr && !valid;
   const limits = { min: <Num>{stars(me.minTopup)}</Num>, max: <Num>{stars(me.maxTopup)}</Num> };
   const presets = PRESETS.filter((p) => p >= me.minTopup && p <= me.maxTopup);
+
+  const amountUsd = amount / (me.starsPerUsd || 77);
+  const amountBdt = Math.ceil(amountUsd * (me.bdtPerUsd || 120));
 
   const pay = async () => {
     if (busy) return;
@@ -81,6 +77,32 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
       el?.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" });
       return;
     }
+
+    if (method === "manual") {
+      haptic.tap();
+      navigate(`/manual-deposit?stars=${amount}&bdt=${amountBdt}`);
+      return;
+    }
+
+    if (method === "auto") {
+      haptic.press();
+      setBusy(true);
+      try {
+        const callbackUrl = window.location.origin + "/#/wallet";
+        const r = await api<{ ok: boolean; url: string }>("/wallet/auto", {
+          method: "POST",
+          body: { amountBdt, amountUsd, callbackUrl },
+        });
+        if (r.ok && r.url) {
+          window.location.href = r.url;
+        }
+      } catch (e) {
+        toast(errText(e), "error");
+      }
+      setBusy(false);
+      return;
+    }
+
     haptic.press();
     setBusy(true);
     const oldBalance = me.balance;
@@ -88,7 +110,6 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
       const r = await api<{ invoice: string; stars: number; paymentId: number }>("/wallet/topup", { body: { stars: amount } });
       const status = await openInvoice(r.invoice);
       if (status === "paid") {
-        // The bot credits the balance when Telegram confirms; poll briefly.
         let confirmed = false;
         for (let i = 0; i < 5; i++) {
           const p = await api<{ status: string }>(`/payments/${r.paymentId}`).catch(() => null);
@@ -96,7 +117,7 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
             confirmed = true;
             break;
           }
-          if (i === 1) toast(t("topup.waiting")); // only when it isn't instant
+          if (i === 1) toast(t("topup.waiting"));
           await new Promise((res) => setTimeout(res, pollDelay(i)));
         }
         await refreshMe().catch(() => {});
@@ -112,22 +133,17 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
   const onInput = (e: Event) => {
     const el = e.currentTarget as HTMLInputElement;
     const clean = el.value.replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 7);
-    if (clean !== el.value) el.value = clean; // keep rejected characters out even when the state doesn't change
+    if (clean !== el.value) el.value = clean;
     setText(clean);
     setShowErr(false);
   };
 
   return (
-    <Screen bottom="native" overlay={<BottomButtons main={{ text: t("topup.pay", { stars: num(amount > 0 ? amount : me.minTopup) }), onClick: pay, progress: busy, shine: true }} secondary={{ text: t("common.back"), onClick: () => back(backTo) }} />}>
+    <Screen bottom="native" overlay={<BottomButtons main={{ text: method === "stars" ? t("topup.pay", { stars: num(amount > 0 ? amount : me.minTopup) }) : `Pay ${amountBdt} BDT`, onClick: pay, progress: busy, shine: true }} secondary={{ text: t("common.back"), onClick: () => back(backTo) }} />}>
       <LargeTitle size="title" title={t("topup.title")} sub={tn("topup.balance", { amount: <Num>{balance(me.balance)}</Num> })} />
 
-      <Section
-        labelFor="amt"
-        header={t("topup.amount")}
-        footer={tn("topup.limits", limits)}
-      >
+      <Section labelFor="amt" header={t("topup.amount")} footer={tn("topup.limits", limits)}>
         <div class={err ? "card amount-card invalid" : "card amount-card"}>
-          {/* Amounts read left to right in every language: the star, then the number. */}
           <div class="row1" dir="ltr">
             <span class="stars-eq" aria-hidden="true">
               <StarIcon size={26} />
@@ -151,6 +167,9 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
               onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
             />
           </div>
+          <div style={{ textAlign: "center", color: "var(--hint)", fontSize: "14px", marginTop: "-5px", marginBottom: "5px" }}>
+            ≈ {num(amountBdt)} BDT
+          </div>
           <Presets
             value={presets.includes(amount) ? amount : CUSTOM}
             options={[...presets.map((p): [number, string] => [p, stars(p)]), [CUSTOM, t("topup.custom")]]}
@@ -172,30 +191,28 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
         ) : null}
       </Section>
 
-      <div class="card info">
-        <span class="tile cream">
-          <StarIcon size={18} />
-        </span>
-        <span>{t("topup.note")}</span>
-      </div>
+      <Section header="Payment Method">
+        <div class="pay-opts" role="radiogroup">
+          <PayOption on={method === "stars"} onClick={() => { setMethod("stars"); setShowErr(false); }} title="Telegram Stars" sub="Instant, in-app" plate="var(--cream)" icon={<StarIcon size={17} />} />
+          <PayOption on={method === "auto"} onClick={() => { setMethod("auto"); setShowErr(false); }} title="Auto Payment" sub="bKash, Nagad, Rocket" plate="var(--sky)" icon={<Icon name="bolt" size={17} />} />
+          <PayOption on={method === "manual"} onClick={() => { setMethod("manual"); setShowErr(false); }} title="Manual Deposit" sub="bKash, Nagad" plate="var(--pink)" icon={<Icon name="wallet" size={17} />} />
+        </div>
+      </Section>
     </Screen>
   );
 }
 
 function TopUpSuccess({ added, oldBalance, paymentId, confirmed, ret }: Done & { ret: string | null }) {
   const me = meStore.use()!;
-  // Count from the balance before paying to the new one (once, at mount); follows a late credit too. Whole Stars.
   const now = balanceStars(me.balance, starsRate());
   const shown = useCountUp(now, { from: balanceStars(oldBalance, starsRate()), duration: 900, delay: 300 });
 
   useEffect(() => {
     window.scrollTo(0, 0);
-    // The success haptic lands with the coin (spec §7.8).
     const h = setTimeout(() => haptic.success(), 480);
     return () => clearTimeout(h);
   }, []);
 
-  // Telegram said "paid" but the bot hadn't credited the balance yet: keep checking quietly for up to 3 minutes.
   useEffect(() => {
     if (confirmed) return;
     let live = true;
@@ -206,7 +223,7 @@ function TopUpSuccess({ added, oldBalance, paymentId, confirmed, ret }: Done & {
       const p = await api<{ status: string }>(`/payments/${paymentId}`).catch(() => null);
       if (!live) return;
       if (p?.status === "paid") await refreshMe().catch(() => {});
-      else if (Date.now() - started < 180_000) timer = setTimeout(check, pollDelay(tries++));
+      else if (Date.now() - started < 180000) timer = setTimeout(check, pollDelay(tries++));
     };
     timer = setTimeout(check, pollDelay(tries++));
     return () => {
@@ -215,8 +232,6 @@ function TopUpSuccess({ added, oldBalance, paymentId, confirmed, ret }: Done & {
     };
   }, []);
 
-  // OrderForm already wrote `ret` into its own history entry before opening Top up, so going back lands on the
-  // filled form (replacing would leave two identical entries and a Back press that does nothing). Cold start: replace.
   const main = ret
     ? { text: t("topup.backToOrder"), onClick: () => back(ret) }
     : { text: t("common.done"), onClick: () => navigate("/wallet", { replace: true }) };
