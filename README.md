@@ -20,7 +20,7 @@ Developed and Modified by: **SBXMODOWNER**
 
 You can deploy this project completely for free using Cloudflare.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/YOUR_GITHUB_USERNAME/YOUR_REPO_NAME)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/SBXMODOWNER/smm-panel)
 
 1. Change `YOUR_GITHUB_USERNAME` and `YOUR_REPO_NAME` in the Deploy button link above to match your repository.
 2. Click the **Deploy to Cloudflare** button.
