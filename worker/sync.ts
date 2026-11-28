@@ -1,11 +1,4 @@
-// Free-plan friendly price sync.
-//
-// NotPanel's full `services` list is ~7 MB, too heavy to parse inside the free plan's 10 ms CPU budget.
-// Instead we walk the paged `catalog` (100 per page) a few pages per cron tick, keep only services with a
-// measured average time (admin setting), and fetch full details (form fields, drip-feed, step) for changed
-// ones with `services?service=<ids>`. Only changed rows are written.
 import type { Env } from "./env";
-import { looksLikeNotPanelKey } from "../shared/brand";
 import { npCall, npKey, NotPanelError, usdToMicro, type NpService } from "./notpanel";
 import { alertAdmins } from "./alerts";
 import { rebuildSummaryStmts } from "./catalog";
@@ -59,13 +52,11 @@ interface SyncState {
   totalPages: number;
   catalogAt: string;
   force: boolean;
-  strict: boolean; // remove services missing from this run right away (after the filter setting changed)
+  strict: boolean;
   seen: number[];
   stats: SyncStats;
-  lastError?: string; // the latest NotPanel error while retrying, shown if the run is stopped
 }
 
-/** FNV-1a — only used to detect changed rows */
 function hash(s: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
@@ -86,7 +77,6 @@ export function syncProgress(s: Settings): { running: boolean; page: number; tot
   return { running: !!st, page: st?.page ?? 0, totalPages: st?.totalPages ?? 0 };
 }
 
-/** Admin "Sync now": starts a run that the cron job carries out over the next minutes. */
 export async function startSync(env: Env, opts: { force?: boolean; strict?: boolean } = {}): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
   const state: SyncState = {
@@ -113,11 +103,9 @@ const UPSERT = `INSERT INTO services (id, platform, category, category_slug, nam
     fields = excluded.fields, avg_minutes = excluded.avg_minutes, description = excluded.description, sort = excluded.sort,
     hash = excluded.hash, present = 1, missed = 0, updated_at = excluded.updated_at`;
 
-/** One cron tick: start a run when due, then process the next few catalog pages. */
 export async function syncTick(env: Env): Promise<void> {
   const s = await getSettings(env, { fresh: true });
-  // A fresh install has no NotPanel key until setup saves one: nothing to sync yet
-  if (!looksLikeNotPanelKey(npKey(env, s))) return;
+  if (!s.smm_api_url || !npKey(env, s)) return;
   const now = Math.floor(Date.now() / 1000);
   let state = s.sync_state ? (JSON.parse(s.sync_state) as SyncState) : null;
   if (!state) {
@@ -127,10 +115,7 @@ export async function syncTick(env: Env): Promise<void> {
     state = JSON.parse((await getSettings(env, { fresh: true })).sync_state) as SyncState;
   }
   if (now - state.startedAt > MAX_RUN_SECONDS) {
-    const error = state.lastError
-      ? `NotPanel didn't answer for 2 hours, so this run was stopped (last error: ${state.lastError})`
-      : "Sync took too long and was stopped";
-    await finish(env, s, { ...state.stats, error }, null);
+    await finish(env, s, { ...state.stats, error: "Sync took too long and was stopped" }, null);
     return;
   }
 
@@ -140,52 +125,39 @@ export async function syncTick(env: Env): Promise<void> {
   try {
     pages = await Promise.all(nums.map((page) => npCall<CatalogPage>(env, "catalog", { page, limit: PAGE_SIZE })));
   } catch (e) {
-    const msg = (e as Error).message;
-    console.warn("sync: catalog fetch failed, will retry", msg);
-    if (e instanceof NotPanelError && !e.retryable && e.code !== "API_RATE_LIMITED") await finish(env, s, { ...state.stats, error: msg }, null);
-    else if (state.lastError !== msg) await setSettings(env, { sync_state: JSON.stringify({ ...state, lastError: msg }) });
+    if (e instanceof NotPanelError && !e.retryable && e.code !== "API_RATE_LIMITED") await finish(env, s, { ...state.stats, error: e.message }, null);
     return;
   }
-  delete state.lastError; // NotPanel answers again
   if (state.page === 1) {
     state.catalogAt = pages[0].catalog_updated_at;
     state.totalPages = pages[0].total_pages;
-    // Nothing changed at NotPanel since our last full run: done after one request.
     if (!state.force && s.last_catalog_at && s.last_catalog_at === state.catalogAt) {
       await finish(env, s, { ...state.stats, unchanged: true, total: -1 }, null);
       return;
     }
   }
 
-  // Services we list, with their position in NotPanel's catalog (popular first)
   const items: { item: CatalogItem; sort: number; fp: string }[] = [];
-  let badRate = 0;
   for (const p of pages)
     p.items.forEach((item, idx) => {
       if (!item.available) return;
       if (s.only_timed && item.average_time_minutes == null) return;
-      // A missing, zero, negative or garbage supplier rate must never make a service free or break the batch
       const rate = Number(item.rate);
-      if (item.rate === null || item.rate === undefined || !Number.isFinite(rate) || rate <= 0 || usdToMicro(item.rate) <= 0) {
-        badRate++;
-        return;
-      }
+      if (item.rate === null || item.rate === undefined || !Number.isFinite(rate) || rate <= 0 || usdToMicro(item.rate) <= 0) return;
       items.push({ item, sort: (p.page - 1) * PAGE_SIZE + idx, fp: fingerprint(item) });
     });
-  if (badRate) console.warn(`sync: skipped ${badRate} catalog item(s) with an invalid rate`);
 
   if (items.length) {
     const ids = items.map((i) => Number(i.item.service));
-    const { results } = await env.DB.prepare("SELECT id, hash, rate, name, description, present FROM services WHERE id IN (SELECT value FROM json_each(?1))")
+    const { results } = await env.DB.prepare("SELECT id, hash, rate, name, present FROM services WHERE id IN (SELECT value FROM json_each(?1))")
       .bind(JSON.stringify(ids))
-      .all<{ id: number; hash: string; rate: number; name: string; description: string | null; present: number }>();
+      .all<{ id: number; hash: string; rate: number; name: string; present: number }>();
     const have = new Map(results.map((r) => [r.id, r]));
     const changed = items.filter((i) => {
       const e = have.get(Number(i.item.service));
       return !e || e.hash !== i.fp || !e.present;
     });
 
-    // Full details (form fields, drip-feed, step, type) for changed ones only
     const details = new Map<number, NpService>();
     try {
       for (let i = 0; i < changed.length; i += 100) {
@@ -195,8 +167,7 @@ export async function syncTick(env: Env): Promise<void> {
         for (const d of list) details.set(Number(d.service), d);
       }
     } catch (e) {
-      console.warn("sync: details fetch failed, will retry", (e as Error).message);
-      return; // retry the same pages next tick
+      return;
     }
 
     const rows: unknown[][] = [];
@@ -216,7 +187,7 @@ export async function syncTick(env: Env): Promise<void> {
           if (rate > e.rate) state.stats.priceUp++;
           else state.stats.priceDown++;
         }
-        if (e.name !== item.name || (e.description ?? null) !== (item.description?.trim() || null)) renamed.push(id);
+        if (e.name !== item.name) renamed.push(id);
       }
       rows.push([
         id,
@@ -250,11 +221,9 @@ export async function syncTick(env: Env): Promise<void> {
           `INSERT INTO price_changes (service_id, old_rate, new_rate, changed_at) SELECT value->>'$[0]', value->>'$[1]', value->>'$[2]', ?2 FROM json_each(?1)`,
         ).bind(JSON.stringify(prices), now),
       );
-    // Translated names and descriptions are fetched lazily; drop them when the English ones change
     if (renamed.length) stmts.push(env.DB.prepare("DELETE FROM service_names WHERE service_id IN (SELECT value FROM json_each(?1))").bind(JSON.stringify(renamed)));
     if (stmts.length) await env.DB.batch(stmts);
 
-    // Seen = unchanged rows we already have + rows written now (a changed service NotPanel didn't detail is left out)
     const changedIds = new Set(changed.map((c) => Number(c.item.service)));
     for (const id of ids) if (!changedIds.has(id)) state.seen.push(id);
     for (const r of rows) state.seen.push(r[0] as number);
@@ -265,14 +234,12 @@ export async function syncTick(env: Env): Promise<void> {
   else await setSettings(env, { sync_state: JSON.stringify(state) });
 }
 
-/** End of a run: retire services NotPanel no longer lists, rebuild browse lists, save the summary. */
 async function finish(env: Env, s: Settings, stats: SyncStats, state: SyncState | null): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
-  if (stats.error) await alertAdmins(env, "sync", `The price and service sync with NotPanel failed: <b>${stats.error.replace(/[<>&]/g, "")}</b>. Prices stay as they were; it retries on schedule. If it keeps failing, check your NotPanel API key.`);
+  if (stats.error) await alertAdmins(env, "sync", `Price sync failed: <b>${stats.error.replace(/[<>&]/g, "")}</b>`);
   const stmts: D1PreparedStatement[] = [];
   if (state && !stats.error) {
     const { n } = (await env.DB.prepare("SELECT COUNT(*) AS n FROM services WHERE present = 1").first<{ n: number }>())!;
-    // Guard against a glitchy run: only retire services when we saw a sane amount of the catalog
     if (state.seen.length >= n * 0.5 || state.strict) {
       const seen = JSON.stringify(state.seen);
       const threshold = state.strict ? 1 : 2;
